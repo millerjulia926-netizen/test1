@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        id: test
+        run: |
+          START=$(date +%s%3N)
+          set +e
+          npm test
+          STATUS=$?
+          set -e
+          END=$(date +%s%3N)
+          DURATION=$((END - START))
+          echo "duration_ms=$DURATION" >> "$GITHUB_OUTPUT"
+          if [ $STATUS -eq 0 ]; then
+            echo "result=passed" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+          fi
+          exit $STATUS
+
+      - name: Record results against commit
+        if: always()
+        env:
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          RESULT="${{ steps.test.outputs.result }}"
+          DURATION="${{ steps.test.outputs.duration_ms }}"
+          if [ -z "$RESULT" ]; then
+            RESULT="failed"
+          fi
+          if [ -z "$DURATION" ]; then
+            DURATION="0"
+          fi
+          # Flag untested when package.json has no test script (AC-T-001.3)
+          if ! node -e "const p=require('./package.json'); if(!p.scripts||!p.scripts.test) process.exit(1)"; then
+            npx tsx src/ci/cli.ts --commit "$GITHUB_SHA" --status untested --suite unit --logs-url "$GITHUB_RUN_URL"
+          else
+            npx tsx src/ci/cli.ts --commit "$GITHUB_SHA" --status "$RESULT" --duration-ms "$DURATION" --suite unit --logs-url "$GITHUB_RUN_URL"
+          fi
+
+      - name: Upload test result artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.sha }}
+          path: |
+            test-results/runs.json
+            test-results/task-detail.md
+          if-no-files-found: warn
